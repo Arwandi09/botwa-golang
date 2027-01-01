@@ -4,20 +4,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-// ============================================================================
-// PATCHED VERSION — menambahkan dukungan CUSTOM PAIRING CODE
-// (mirip fitur `pairing.code` di neoxr-bot / Baileys)
-//
-// Perubahan dari versi asli tulir/whatsmeow:
-//   1. generateCompanionEphemeralKey() sekarang menerima parameter customCode.
-//      Jika customCode diisi, dipakai langsung sebagai kode pairing
-//      (bukan hasil random.Bytes(5)).
-//   2. PairPhone() sekarang menerima parameter variadic customCode (opsional),
-//      jadi tetap backward-compatible dengan pemanggilan yang sudah ada.
-//   3. Validasi: custom code WAJIB persis 8 karakter (huruf/angka), sesuai
-//      panjang kode pairing WhatsApp yang asli (format XXXX-XXXX).
-// ============================================================================
-
 package whatsmeow
 
 import (
@@ -63,36 +49,19 @@ const (
 var notNumbers = regexp.MustCompile("[^0-9]")
 var linkingBase32 = base32.NewEncoding("123456789ABCDEFGHJKLMNPQRSTVWXYZ")
 
-// ErrCustomPairingCodeInvalidLength is returned when a custom pairing code
-// passed to PairPhone is not exactly 8 characters long.
-var ErrCustomPairingCodeInvalidLength = fmt.Errorf("custom pairing code must be exactly 8 characters")
-
 type phoneLinkingCache struct {
-	jid          types.JID
-	keyPair      *keys.KeyPair
-	linkingCode  string
-	pairingRef   string
+	jid         types.JID
+	keyPair     *keys.KeyPair
+	linkingCode string
+	pairingRef  string
 }
 
-// generateCompanionEphemeralKey creates the ephemeral keypair used for pairing.
-// If customCode is non-empty, it is used as the pairing code instead of a
-// randomly generated one. customCode must be exactly 8 characters.
-func generateCompanionEphemeralKey(customCode string) (ephemeralKeyPair *keys.KeyPair, ephemeralKey []byte, encodedLinkingCode string, err error) {
+func generateCompanionEphemeralKey() (ephemeralKeyPair *keys.KeyPair, ephemeralKey []byte, encodedLinkingCode string) {
 	ephemeralKeyPair = keys.NewKeyPair()
 	salt := random.Bytes(32)
 	iv := random.Bytes(16)
-
-	if customCode != "" {
-		normalized := strings.ToUpper(strings.ReplaceAll(customCode, "-", ""))
-		if len(normalized) != 8 {
-			return nil, nil, "", ErrCustomPairingCodeInvalidLength
-		}
-		encodedLinkingCode = normalized
-	} else {
-		linkingCode := random.Bytes(5)
-		encodedLinkingCode = linkingBase32.EncodeToString(linkingCode)
-	}
-
+	linkingCode := random.Bytes(5)
+	encodedLinkingCode = linkingBase32.EncodeToString(linkingCode)
 	linkCodeKey := pbkdf2.Key([]byte(encodedLinkingCode), salt, 2<<16, 32, sha256.New)
 	linkCipherBlock, _ := aes.NewCipher(linkCodeKey)
 	encryptedPubkey := ephemeralKeyPair.Pub[:]
@@ -119,33 +88,18 @@ func generateCompanionEphemeralKey(customCode string) (ephemeralKeyPair *keys.Ke
 // The client display name must be formatted as `Browser (OS)`, and only common browsers/OSes are allowed
 // (the server will validate it and return 400 if it's wrong).
 //
-// customCode (optional, variadic): pass an 8-character string (letters/digits, dash optional)
-// to use YOUR OWN pairing code instead of a randomly generated one — e.g. PairPhone(ctx, phone,
-// true, PairClientChrome, "Chrome (Linux)", "NEOXRBOT"). Leave empty to keep default random behavior.
-//
 // See https://faq.whatsapp.com/1324084875126592 for more info
-func (cli *Client) PairPhone(ctx context.Context, phone string, showPushNotification bool, clientType PairClientType, clientDisplayName string, customCode ...string) (string, error) {
+func (cli *Client) PairPhone(ctx context.Context, phone string, showPushNotification bool, clientType PairClientType, clientDisplayName string) (string, error) {
 	if cli == nil {
 		return "", ErrClientIsNil
 	}
-
-	var custom string
-	if len(customCode) > 0 {
-		custom = customCode[0]
-	}
-
-	ephemeralKeyPair, ephemeralKey, encodedLinkingCode, err := generateCompanionEphemeralKey(custom)
-	if err != nil {
-		return "", err
-	}
-
+	ephemeralKeyPair, ephemeralKey, encodedLinkingCode := generateCompanionEphemeralKey()
 	phone = notNumbers.ReplaceAllString(phone, "")
 	if len(phone) <= 6 {
 		return "", ErrPhoneNumberTooShort
 	} else if strings.HasPrefix(phone, "0") {
 		return "", ErrPhoneNumberIsNotInternational
 	}
-
 	jid := types.NewJID(phone, types.DefaultUserServer)
 	resp, err := cli.sendIQ(ctx, infoQuery{
 		Namespace: "md",
@@ -154,8 +108,9 @@ func (cli *Client) PairPhone(ctx context.Context, phone string, showPushNotifica
 		Content: []waBinary.Node{{
 			Tag: "link_code_companion_reg",
 			Attrs: waBinary.Attrs{
-				"jid":                            jid,
-				"stage":                          "companion_hello",
+				"jid":   jid,
+				"stage": "companion_hello",
+
 				"should_show_push_notification": strconv.FormatBool(showPushNotification),
 			},
 			Content: []waBinary.Node{
